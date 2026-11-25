@@ -31,6 +31,7 @@ import type {
   ExtensionToolContext,
   ToolResultEvent,
 } from '@earendil-works/pi-coding-agent'
+import { registerDoclingSetup } from '../src/docling.ts'
 import { resolveReadPath, supportsDocumentExtraction } from '../src/extractor.ts'
 import { registerOutputHook } from '../src/hook.ts'
 
@@ -54,14 +55,27 @@ if (command === undefined ? !file : !command.trim()) {
 }
 const path = command === undefined ? resolveReadPath(file, process.cwd()) : ''
 
-// Only the parts of pi the hook uses: event registration, the model registry, notifications.
-const handlers = new Map<string, Handler>()
+// Only the parts of pi the hook uses: event registration, the model registry, notifications, and
+// the active tools (docling.ts removes grepd with `docling: false`).
+const handlers = new Map<string, Handler[]>()
 const pi = {
   on: (event: string, handler: Handler) => {
-    handlers.set(event, handler)
+    handlers.set(event, [...(handlers.get(event) ?? []), handler])
   },
+  getActiveTools: () => [],
+  setActiveTools: () => {},
 } as unknown as ExtensionAPI
-registerOutputHook(pi)
+// Without a UI (no hasUI), Docling is installed when a PDF needs it, without asking.
+registerOutputHook(pi, registerDoclingSetup(pi))
+
+// Runs an event's handlers in order, like pi; returns the last handler's result.
+async function emit(name: string, event: unknown, context: ExtensionContext): Promise<unknown> {
+  let result: unknown
+  for (const handler of handlers.get(name) ?? []) {
+    result = await handler(event, context)
+  }
+  return result
+}
 
 const notify = (message: string, type = 'info') => console.error(`[${type}] ${message}`)
 const ctx = {
@@ -81,7 +95,7 @@ const ctx = {
   signal: undefined,
 } as unknown as ExtensionContext
 
-await handlers.get('session_start')?.({ type: 'session_start' }, ctx)
+await emit('session_start', { type: 'session_start' }, ctx)
 
 // The tools only use the context's cwd, model and session; the rest of a tool context is unused.
 const toolCtx = ctx as ExtensionToolContext
@@ -150,7 +164,7 @@ if (command !== undefined) {
 const original = event.content
 
 const started = Date.now()
-const result = (await handlers.get('tool_result')?.(event, ctx)) as
+const result = (await emit('tool_result', event, ctx)) as
   | { content?: (TextContent | ImageContent)[]; structuredContent?: unknown }
   | undefined
 const seconds = ((Date.now() - started) / 1000).toFixed(1)

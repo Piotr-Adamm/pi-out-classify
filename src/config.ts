@@ -1,4 +1,5 @@
-import { readFile } from 'node:fs/promises'
+import { randomBytes } from 'node:crypto'
+import { readFile, rename, rm, writeFile } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import { isAbsolute, join, resolve } from 'node:path'
 import { getAgentDir } from '@earendil-works/pi-coding-agent'
@@ -19,6 +20,9 @@ export interface OutClassifyConfig {
   cacheDir: string
   // Cached documents unused for this many days are deleted; 0 keeps them forever.
   cacheMaxAgeDays: number
+  // Whether Docling may be installed (PDFs and grepd need it). Unset until the user answers the
+  // question at startup; see docling.ts.
+  docling?: boolean
 }
 
 const DEFAULT_THRESHOLD_CHARS = 8000
@@ -113,22 +117,48 @@ function loadKeyChoice<T extends string>(
   return value as T
 }
 
-export async function loadConfig(): Promise<OutClassifyConfig> {
-  const configPath = resolve(getAgentDir(), 'out-classify.json')
-  let config: Record<string, unknown>
+function configPath(): string {
+  return resolve(getAgentDir(), 'out-classify.json')
+}
 
+// The config file as an object; empty if there is none.
+async function readConfigFile(): Promise<Record<string, unknown>> {
+  let config: unknown
   try {
-    config = JSON.parse(await readFile(configPath, 'utf8'))
+    config = JSON.parse(await readFile(configPath(), 'utf8'))
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code !== 'ENOENT') {
       throw error
     }
-    // No config file: treat it as empty, so every key gets its default below.
-    config = {}
+    // No config file: treat it as empty, so every key gets its default.
+    return {}
   }
-
   if (!config || typeof config !== 'object' || Array.isArray(config)) {
     throw new Error('Out-classify config must be a JSON object.')
+  }
+  return config as Record<string, unknown>
+}
+
+// Sets one key in the config file, keeping the others; creates the file if there is none. Written to a
+// temporary file first and renamed, so a crash never leaves a half-written config.
+export async function saveConfigKey(key: string, value: unknown): Promise<void> {
+  const config = await readConfigFile()
+  config[key] = value
+  const path = configPath()
+  const temp = `${path}.tmp-${randomBytes(6).toString('hex')}`
+  try {
+    await writeFile(temp, `${JSON.stringify(config, null, 2)}\n`)
+    await rename(temp, path)
+  } catch (error) {
+    await rm(temp, { force: true })
+    throw error
+  }
+}
+
+export async function loadConfig(): Promise<OutClassifyConfig> {
+  const config = await readConfigFile()
+  if (config.docling !== undefined && typeof config.docling !== 'boolean') {
+    throw new Error('Out-classify docling must be true or false.')
   }
 
   return {
@@ -148,5 +178,6 @@ export async function loadConfig(): Promise<OutClassifyConfig> {
     ),
     cacheDir: config.cacheDir === undefined ? defaultCacheDir() : loadKeyPath(config, 'cacheDir'),
     cacheMaxAgeDays: loadKeyInteger(config, 'cacheMaxAgeDays', DEFAULT_CACHE_MAX_AGE_DAYS, 0),
+    ...(config.docling === undefined ? {} : { docling: config.docling as boolean }),
   }
 }

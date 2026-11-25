@@ -117,7 +117,15 @@ If TypeSafe fails, the unclassified parts are included and the agent is told so:
 
 ## PDF setup
 
-On the first PDF read, out-classify sets up Docling in pi's data directory (`~/.pi/agent/out-classify/` by default). That takes a few minutes and about 1.9 GB:
+PDFs need Docling. On the first start, out-classify asks whether to install it:
+
+- **Install:** it is installed in the background while you work; the progress shows above the input field. Saved as `"docling": true`.
+- **Not now:** nothing is installed or saved. The question comes again on the next start, and once more on the first PDF read of the session. Answering "Not now" there too, the agent gets a short message instead of the PDF.
+- **Never:** PDFs are not extracted; a PDF read gets a short message instead. Saved as `"docling": false`.
+
+To change the answer, edit `docling` in `out-classify.json` (see [Configuration](#configuration)), or remove the key to be asked again. Without a UI (`pi -p`, JSON mode), out-classify does not ask and installs Docling on the first PDF read. If Docling is already installed, it is not asked either.
+
+Docling is installed in pi's data directory (`~/.pi/agent/out-classify/` by default). That takes a few minutes and about 1.9 GB:
 
 | Folder | Content |
 |---|---|
@@ -159,7 +167,8 @@ Optional `out-classify.json` in pi's data directory (`~/.pi/agent/out-classify.j
   "formulaModel": "openai/gpt-5-mini",
   "formulaThinkingLevel": "minimal",
   "cacheDir": "~/.cache/pi-out-classify",
-  "cacheMaxAgeDays": 30
+  "cacheMaxAgeDays": 30,
+  "docling": true
 }
 ```
 
@@ -173,6 +182,7 @@ Optional `out-classify.json` in pi's data directory (`~/.pi/agent/out-classify.j
 | `formulaThinkingLevel` | `minimal` | Reasoning effort of the formula model: `off`, `minimal`, `low`, `medium`, `high`, `xhigh` or `max`. `off` sends none. Higher levels transcribe more carefully but take longer. |
 | `cacheDir` | `~/.cache/pi-out-classify` | Folder for cached PDF extractions and formula transcriptions (see [Cache](#cache)). The default follows `$XDG_CACHE_HOME`, or `%LOCALAPPDATA%` on Windows. |
 | `cacheMaxAgeDays` | 30 | Cached PDFs unused for this many days are deleted; `0` keeps them forever. |
+| `docling` | – (ask) | `true`: install Docling when it is missing. `false`: never install it; PDFs are not extracted. Unset: ask (see [PDF setup](#pdf-setup)). Written by the answer to the question. |
 
 Paths may start with `~`; relative paths are relative to pi's data directory.
 

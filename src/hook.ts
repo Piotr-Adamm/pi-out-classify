@@ -19,6 +19,7 @@ import type { ExtractedDocument, Figure } from './extractor.ts'
 import { cachedTranscriptions, transcribeFormulas } from './formulas.ts'
 import type { DocumentOutput } from './read.ts'
 import { inlineFormulas, keptFormulas, reconstruct } from './reconstructor.ts'
+import type { SetupOptions } from './setup.ts'
 
 export type OutputType = 'text' | 'images' | 'document' | 'mixed' | 'empty'
 
@@ -188,7 +189,8 @@ function resolveFormulaModel(
   return model
 }
 
-export function registerOutputHook(pi: ExtensionAPI): void {
+// doclingOptions: the Docling setup for PDFs; throws if extraction is off (see docling.ts).
+export function registerOutputHook(pi: ExtensionAPI, doclingOptions: () => SetupOptions): void {
   // Resolved once per session; /reload fires session_start again, so config and key changes apply then.
   let session: SessionState | undefined
 
@@ -274,17 +276,18 @@ export function registerOutputHook(pi: ExtensionAPI): void {
     ).catch(() => new Map<string, string>())
   }
 
-  const extract = (
+  // The PDF of a read, extracted. Throws if it cannot be, e.g. with `docling: false`.
+  const extract = async (
     event: ToolResultEvent,
     config: OutClassifyConfig,
     ctx: ExtensionContext
-  ): Promise<ExtractedDocument> =>
-    extractDocument(resolveReadPath(event.input.path as string, ctx.cwd), {
-      pythonPath: config.pythonPath,
+  ): Promise<ExtractedDocument> => {
+    return extractDocument(resolveReadPath(event.input.path as string, ctx.cwd), {
+      ...doclingOptions(),
       cacheDir: config.cacheDir,
       cacheMaxAgeDays: config.cacheMaxAgeDays,
-      onWarning: (message) => ctx.ui.notify(`out-classify: ${message}`, 'warning'),
     })
+  }
 
   pi.on('tool_result', async (event, ctx) => {
     if (!session) {
