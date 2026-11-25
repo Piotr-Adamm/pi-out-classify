@@ -17,7 +17,7 @@ const scriptPath = fileURLToPath(new URL('./extractor.py', import.meta.url))
 
 // Part of every document cache key: raise it when extractor.py's output (Markdown, figures, formula
 // links, text layers) changes, so cached extractions are redone.
-const DOCUMENT_CACHE_VERSION = 1
+const DOCUMENT_CACHE_VERSION = 2
 
 // Enable additional Docling formats when their extraction paths are implemented.
 const documentExtensions = new Set(['.pdf'])

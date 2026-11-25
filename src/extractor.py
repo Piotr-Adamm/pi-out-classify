@@ -82,9 +82,12 @@ def extract(path: Path, image_dir: Path, models_dir: Path) -> dict:
             "page": item.prov[0].page_no if item.prov else None,
         })
 
-    markdown = document.export_to_markdown(
-        image_mode=ImageRefMode.REFERENCED,
-        page_break_placeholder="<!-- page break -->",
+    # Page by page: with page_break_placeholder, Docling writes no break for a page without content, so
+    # every later page would be counted one too low. Here an empty page is an empty string between breaks.
+    page_count = max(document.pages, default=0)
+    markdown = "\n\n<!-- page break -->\n\n".join(
+        document.export_to_markdown(image_mode=ImageRefMode.REFERENCED, page_no=page_no)
+        for page_no in range(1, page_count + 1)
     )
 
     def formula_link(match: re.Match) -> str:
