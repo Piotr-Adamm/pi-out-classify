@@ -28,7 +28,7 @@ const TEMP_NAME = /^[0-9a-f]{64}\.tmp-[0-9a-f]+$/
 const FIGURE_ID = /^(fig|formula)-\d+$/
 
 // A figure in document.json: everything but the image, which is figures/<id>.png.
-type StoredFigure = Omit<Figure, 'image'>
+export type StoredFigure = Omit<Figure, 'image'>
 
 export interface CacheItem {
   // The model's transcription file as parsed JSON; undefined if there is none or it is unreadable.
@@ -83,6 +83,24 @@ export async function loadDocument(
     return { document: { markdown: stored.markdown, figures }, item: createCacheItem(dir) }
   } catch {
     await rm(dir, { recursive: true, force: true }).catch(() => {})
+    return undefined
+  }
+}
+
+// The cached document's Markdown and figures without their images, for grepd; undefined if there is
+// none or it is damaged. Leaves damaged items to loadDocument, which deletes them.
+export async function loadDocumentText(
+  cacheDir: string,
+  key: string
+): Promise<{ markdown: string; figures: StoredFigure[]; item: CacheItem } | undefined> {
+  const dir = join(cacheDir, key)
+  try {
+    const stored = JSON.parse(await readFile(join(dir, DOCUMENT_FILE), 'utf8'))
+    if (typeof stored.markdown !== 'string' || !Array.isArray(stored.figures)) {
+      return undefined
+    }
+    return { markdown: stored.markdown, figures: stored.figures, item: createCacheItem(dir) }
+  } catch {
     return undefined
   }
 }

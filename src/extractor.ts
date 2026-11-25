@@ -58,6 +58,18 @@ export function supportsDocumentExtraction(path: string): boolean {
   return documentExtensions.has(extname(path).toLowerCase())
 }
 
+// The cache key of a PDF's extraction: its content, so moved or renamed files hit and edited ones
+// miss, and what the extraction was made with. Also used by grepd to find cached extractions.
+export async function documentCacheKey(
+  path: string,
+  pythonPath: string | undefined
+): Promise<string> {
+  return cacheKey(await readFile(resolve(path)), [
+    `document-cache-${DOCUMENT_CACHE_VERSION}`,
+    `docling-${await getDoclingVersion(pythonPath)}`,
+  ])
+}
+
 // The document from the cache if it has it, otherwise extracted with Docling and stored in the cache.
 // Without cacheDir, or if the cache fails, it is just extracted.
 export async function extractDocument(
@@ -69,14 +81,10 @@ export async function extractDocument(
     return extractWithDocling(path, options)
   }
 
-  // Key: the PDF's content, so moved or renamed files hit and edited ones miss, and what the
-  // extraction was made with. Unreadable file or failing pythonPath: extraction reports the error.
+  // Unreadable file or failing pythonPath: extraction reports the error.
   let key: string | undefined
   try {
-    key = cacheKey(await readFile(resolve(path)), [
-      `document-cache-${DOCUMENT_CACHE_VERSION}`,
-      `docling-${await getDoclingVersion(options.pythonPath)}`,
-    ])
+    key = await documentCacheKey(path, options.pythonPath)
   } catch {}
 
   try {

@@ -123,8 +123,8 @@ export const transcribeFormulas = async (
  * higher one. Calls no model; nothing without a cache item.
  */
 export const cachedTranscriptions = async (
-  formulas: Figure[],
-  model: Model<Api>,
+  formulas: Pick<Figure, 'id'>[],
+  model: Pick<Model<Api>, 'provider' | 'id'>,
   thinkingLevel: FormulaThinkingLevel,
   cache: CacheItem | undefined
 ): Promise<Map<string, string>> => {

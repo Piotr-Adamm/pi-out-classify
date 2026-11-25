@@ -121,7 +121,7 @@ PDFs need Docling. On the first start, out-classify asks whether to install it:
 
 - **Install:** it is installed in the background while you work; the progress shows above the input field. Saved as `"docling": true`.
 - **Not now:** nothing is installed or saved. The question comes again on the next start, and once more on the first PDF read of the session. Answering "Not now" there too, the agent gets a short message instead of the PDF.
-- **Never:** PDFs are not extracted; a PDF read gets a short message instead. Saved as `"docling": false`.
+- **Never:** PDFs are not extracted and the agent has no [`grepd`](#searching-pdfs); a PDF read gets a short message instead. Saved as `"docling": false`.
 
 To change the answer, edit `docling` in `out-classify.json` (see [Configuration](#configuration)), or remove the key to be asked again. Without a UI (`pi -p`, JSON mode), out-classify does not ask and installs Docling on the first PDF read. If Docling is already installed, it is not asked either.
 
@@ -135,6 +135,37 @@ Docling is installed in pi's data directory (`~/.pi/agent/out-classify/` by defa
 Both are kept across out-classify updates. When a new version pins another Docling version, they are rebuilt automatically. Delete the folder to remove them.
 
 To use a Python that already has Docling instead, set `pythonPath` (see below). Then nothing is installed except the models. Another Docling version than 2.144.0 works, but gives a warning.
+
+## Searching PDFs
+
+`read` on a PDF runs Docling, about 1 s per page, so reading many PDFs to find the ones that mention something is slow, and `grep` only sees raw PDF syntax. out-classify adds a `grepd` tool for that: it searches the PDFs page by page without running Docling, and nothing is written to disk. The agent then reads the PDFs and pages it found.
+
+- **PDFs read before** are searched in their Docling extraction from the [cache](#cache), with clean umlauts, joined words and tables, and formulas as their cached Typst transcription (or their text layer). That also makes scans searchable once they have been read.
+- **Other PDFs** are searched in their text layer, read with pypdfium2, several PDFs at once. All 25 PDFs of an exam folder (190 pages) take 0.3 s, 31 PDFs with whole textbooks (4,700 pages) about 4 s.
+
+Its parameters are like `grep`'s: `pattern` (a regex, or plain text with `literal: true`), `path` (a PDF, a directory searched recursively respecting `.gitignore`, or a glob; default: the working directory), `ignoreCase` (default: smart-case), `context`, `limit` (default: 100 matching lines). With `words: true`, it finds pages that contain all words of the pattern in any order. Like `rg`'s output, each PDF is named once, followed by its hits as `page:line: text` (the line within the page):
+
+```
+FS 2011.pdf
+5:34: b) Eine Saite ist bei x = 0 und x = π eingespannt. Die Bewegung genugt der Saiten- ¨
+
+Could not read:
+  HS 2012.pdf: Failed to load document (PDFium: Data format error).
+
+Mostly without text (scanned; use read):
+  mechanics-3-book.pdf: 376 of 377 pages
+```
+
+That is the hit for `Saitengleichung` in an uncached PDF. A PDF is listed as scanned if more than half of its pages have no text. The text layer of older LaTeX PDFs has errors like these, so the text and the pattern are both cleaned up before they are compared, while the output shows the original lines:
+
+- Accents are folded (`für` finds `fur` and `für`). Older LaTeX PDFs put umlaut dots next to the letter or elsewhere in the line (`genugt`, `L ¨ ¨osungen`), so they cannot be put back.
+- Apostrophes and quotes are removed (`d'Alembert` finds `d’Alembert`), dashes and the minus sign folded to `-` (`x-1` finds `x−1`).
+- Loose accents and hyphenation marks are removed, ligatures expanded (`ﬁ` → `fi`), whitespace collapsed.
+- Words hyphenated across a line break are joined (`Saiten-` + `gleichung`); the hit is reported at the first line.
+
+There is no fuzzy matching: for the short words math texts are searched for, it finds far more wrong lines than right ones. Uncached scans are only listed, since OCR would take seconds per page; `read` returns their pages as figures and formulas.
+
+`grepd` uses the Python of the Docling setup (it reads PDFs with pypdfium2, which comes with Docling), so it waits for the setup like a PDF read, and asks the same question if Docling is not installed yet.
 
 ## Cache
 
