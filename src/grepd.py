@@ -7,6 +7,8 @@
 import json
 import os
 import sys
+import threading
+import time
 from concurrent.futures import ProcessPoolExecutor
 
 import pypdfium2 as pdfium
@@ -33,13 +35,25 @@ def read_pdf(path: str) -> dict:
         return {"file": path, "error": str(error) or type(error).__name__}
 
 
+# In each worker: ends it once its parent is gone. Esc (pi kills grepd.py) would otherwise leave the
+# workers reading their PDFs to the end.
+def end_with_parent(parent: int) -> None:
+    def watch():
+        while os.getppid() == parent:
+            time.sleep(0.2)
+        os._exit(1)
+
+    threading.Thread(target=watch, daemon=True).start()
+
+
 def main():
     paths = sys.argv[1:]
     workers = min(os.cpu_count() or 1, len(paths))
     if workers <= 1:
         results = map(read_pdf, paths)
     else:
-        results = ProcessPoolExecutor(workers).map(read_pdf, paths)
+        executor = ProcessPoolExecutor(workers, initializer=end_with_parent, initargs=(os.getpid(),))
+        results = executor.map(read_pdf, paths)
     for result in results:
         print(json.dumps(result, ensure_ascii=False))
 

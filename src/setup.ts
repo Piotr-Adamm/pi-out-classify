@@ -12,7 +12,7 @@ import { join } from 'node:path'
 import { setTimeout as sleep } from 'node:timers/promises'
 import { fileURLToPath } from 'node:url'
 import { getAgentDir } from '@earendil-works/pi-coding-agent'
-import { run } from './runHelper.ts'
+import { run, untilAborted } from './runHelper.ts'
 
 const scriptPath = fileURLToPath(new URL('./setup.py', import.meta.url))
 
@@ -294,12 +294,19 @@ function beginSetup(options: SetupOptions): SetupRun {
   return setup
 }
 
-// Docling and its models, set up if needed. For extraction.
-export async function getSetup(options: SetupOptions): Promise<Setup> {
-  return (await startSetup(options)).ready
+// Docling and its models, set up if needed. For extraction. Esc (signal) stops the waiting, not the
+// setup, which other reads share.
+export async function getSetup(options: SetupOptions, signal?: AbortSignal): Promise<Setup> {
+  return untilAborted(
+    startSetup(options).then((setup) => setup.ready),
+    signal
+  )
 }
 
 // The Python with Docling, set up if needed. For grepd, which does not need the models.
-export async function getPython(options: SetupOptions): Promise<string> {
-  return (await startSetup(options)).python
+export async function getPython(options: SetupOptions, signal?: AbortSignal): Promise<string> {
+  return untilAborted(
+    startSetup(options).then((setup) => setup.python),
+    signal
+  )
 }

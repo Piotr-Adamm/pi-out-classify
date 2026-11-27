@@ -46,6 +46,8 @@ export interface ExtractorOptions extends SetupOptions {
   cacheDir?: string
   // Cache items not modified for this many days are deleted; 0 keeps them forever.
   cacheMaxAgeDays?: number
+  // Esc: stops Docling (and the waiting for its setup); the extraction then throws "Cancelled.".
+  signal?: AbortSignal
 }
 
 // The file a read means, resolved like pi's read does: a leading @ is dropped, ~ is the home
@@ -105,11 +107,13 @@ async function extractWithDocling(
   path: string,
   options: ExtractorOptions
 ): Promise<ExtractedDocument> {
-  const { python, modelsDir } = await getSetup(options)
+  const { python, modelsDir } = await getSetup(options, options.signal)
 
   const imageDir = await mkdtemp(join(tmpdir(), 'out-classify-'))
   try {
-    const output = await run(python, [scriptPath, resolve(path), imageDir, modelsDir])
+    const output = await run(python, [scriptPath, resolve(path), imageDir, modelsDir], {
+      signal: options.signal,
+    })
     const { markdown, figures } = JSON.parse(output) as {
       markdown: string
       figures: {

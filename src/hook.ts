@@ -286,6 +286,7 @@ export function registerOutputHook(pi: ExtensionAPI, doclingOptions: () => Setup
       ...doclingOptions(),
       cacheDir: config.cacheDir,
       cacheMaxAgeDays: config.cacheMaxAgeDays,
+      signal: ctx.signal,
     })
   }
 

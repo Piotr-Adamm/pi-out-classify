@@ -207,7 +207,7 @@ async function readPdfs(
 
   const uncached = files.filter((file) => !texts.has(file))
   if (uncached.length > 0) {
-    const python = await getPython(setupOptions)
+    const python = await getPython(setupOptions, signal)
     const output = await run(python, [scriptPath, ...uncached], { signal })
     for (const line of output.split('\n').filter(Boolean)) {
       const text = JSON.parse(line) as PdfText

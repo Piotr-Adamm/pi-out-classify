@@ -15,6 +15,22 @@ export interface RunOptions {
   signal?: AbortSignal
 }
 
+// The promise's result, or "Cancelled." as soon as signal is aborted (Esc). Only the waiting stops:
+// for work shared with other calls, like the Docling setup, which goes on.
+export function untilAborted<T>(promise: Promise<T>, signal: AbortSignal | undefined): Promise<T> {
+  if (!signal) {
+    return promise
+  }
+  if (signal.aborted) {
+    return Promise.reject(new Error('Cancelled.'))
+  }
+  return new Promise<T>((resolve, reject) => {
+    const onAbort = () => reject(new Error('Cancelled.'))
+    signal.addEventListener('abort', onAbort, { once: true })
+    promise.then(resolve, reject).finally(() => signal.removeEventListener('abort', onAbort))
+  })
+}
+
 // Runs a command and returns its stdout. On another exit code, the error ends with stderr's last lines.
 export async function run(
   command: string,
