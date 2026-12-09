@@ -16,10 +16,12 @@ export interface OutClassifyConfig {
   formulaModel?: { provider: string; id: string }
   // Reasoning effort of the formula model; "off" sends none.
   formulaThinkingLevel: FormulaThinkingLevel
-  // Cached PDF extractions with their formula transcriptions, one folder per document.
+  // Cached PDF extractions with their formula transcriptions, in cache.sqlite.
   cacheDir: string
   // Cached documents unused for this many days are deleted; 0 keeps them forever.
   cacheMaxAgeDays: number
+  // Maximum number of pages extracted per PDF read; 0 means no limit.
+  maxPdfPages: number
   // Whether Docling may be installed (PDFs and grepd need it). Unset until the user answers the
   // question at startup; see docling.ts.
   docling?: boolean
@@ -30,6 +32,7 @@ const DEFAULT_THRESHOLD_IMAGES = 3
 const DEFAULT_MAX_SECTION_CHARS = 2000
 const CACHE_DIR_NAME = 'pi-out-classify'
 const DEFAULT_CACHE_MAX_AGE_DAYS = 30
+const DEFAULT_MAX_PDF_PAGES = 20
 // Lowest to highest; the formula cache compares levels by this order.
 export const FORMULA_THINKING_LEVELS = [
   'off',
@@ -178,6 +181,7 @@ export async function loadConfig(): Promise<OutClassifyConfig> {
     ),
     cacheDir: config.cacheDir === undefined ? defaultCacheDir() : loadKeyPath(config, 'cacheDir'),
     cacheMaxAgeDays: loadKeyInteger(config, 'cacheMaxAgeDays', DEFAULT_CACHE_MAX_AGE_DAYS, 0),
+    maxPdfPages: loadKeyInteger(config, 'maxPdfPages', DEFAULT_MAX_PDF_PAGES, 0),
     ...(config.docling === undefined ? {} : { docling: config.docling as boolean }),
   }
 }

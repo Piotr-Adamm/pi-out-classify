@@ -11,7 +11,7 @@ type Piece = string | ImageContent | OutputSection
 export interface ReconstructionInput {
   sections: OutputSection[] // As classified: batched order, split pieces included.
   results: ClassifierResults // Missing ID = not classified → kept.
-  document?: { markdown: string; figures: Figure[] }
+  document?: { markdown: string; figures: Figure[]; startPage?: number }
   images: ImageItem[] // Non-documents only.
   readOffset?: number // First file line of the output (read's offset); default 1.
   // Formula ID → Typst math for transcribed formulas; the others are returned as images, like figures.
@@ -40,6 +40,7 @@ export function reconstruct(input: ReconstructionInput): Content[] {
         sections,
         document.figures,
         document.markdown,
+        document.startPage ?? 1,
         kept,
         input.formulaText ?? new Map()
       )
@@ -49,9 +50,42 @@ export function reconstruct(input: ReconstructionInput): Content[] {
 
 // Replaces the links of transcribed formulas with their Typst math, as a display equation.
 export function inlineFormulas(text: string, formulaText: Map<string, string>): string {
-  return text.replace(/!\[Formula\]\((formula-\d+)\)/g, (link, id: string) => {
+  return text.replace(/!\[Formula\]\((formula-\d+-\d+)\)/g, (link, id: string) => {
     const typst = formulaText.get(id)
     return typst === undefined ? link : `$ ${typst} $`
+  })
+}
+
+// Replaces links to discarded figures in kept text: a marker if the figure has a caption, otherwise
+// dropped silently (header logos etc. would add noise on every page).
+function replaceDiscardedFigures(
+  text: string,
+  figuresById: Map<string, Figure>,
+  kept: (id: string) => boolean
+): string {
+  const withoutStandalone = text.replace(
+    /(^|\r?\n)([ \t]*)!\[Image\]\((fig-\d+-\d+)\)[ \t]*(?=\r?\n|$)(\r?\n\r?\n|\r?\n)?/gm,
+    (match, prefix: string, indent: string, id: string, trailing: string | undefined) => {
+      const figure = figuresById.get(id)
+      if (!figure || figure.kind !== 'figure' || kept(id)) {
+        return match
+      }
+      const caption = figure.caption.replace(/\s+/g, ' ').trim()
+      if (caption) {
+        return `${prefix}${indent}[out-classify: image omitted ("${caption}"), deemed not relevant to the task]${trailing ?? ''}`
+      }
+      return prefix
+    }
+  )
+  return withoutStandalone.replace(/!\[Image\]\((fig-\d+-\d+)\)/g, (link, id: string) => {
+    const figure = figuresById.get(id)
+    if (!figure || figure.kind !== 'figure' || kept(id)) {
+      return link
+    }
+    const caption = figure.caption.replace(/\s+/g, ' ').trim()
+    return caption
+      ? `[out-classify: image omitted ("${caption}"), deemed not relevant to the task]`
+      : ''
   })
 }
 
@@ -78,13 +112,19 @@ function reconstructDocument(
   sections: OutputSection[],
   figures: Figure[],
   markdown: string,
+  startPage: number,
   kept: (id: string) => boolean,
   formulaText: Map<string, string>
 ): Content[] {
+  const figuresById = new Map(figures.map((figure) => [figure.id, figure]))
   const pieces: Piece[] = []
   for (const section of sections) {
     const sectionKept = kept(section.id)
-    pieces.push(sectionKept ? inlineFormulas(section.text, formulaText) : section)
+    pieces.push(
+      sectionKept
+        ? replaceDiscardedFigures(inlineFormulas(section.text, formulaText), figuresById, kept)
+        : section
+    )
     for (const figure of figures) {
       if (!section.text.includes(`](${figure.id})`)) {
         continue
@@ -96,7 +136,7 @@ function reconstructDocument(
       }
     }
   }
-  return merge(pieces, (run) => pageMarker(run, markdown))
+  return merge(pieces, (run) => pageMarker(run, markdown, startPage))
 }
 
 // Sections and images back in their original order (contentIndex).
@@ -174,9 +214,10 @@ function lineMarker(run: OutputSection[], sections: OutputSection[], readOffset:
   return `[out-classify: ${lines} omitted, deemed not relevant to the task]`
 }
 
-// "pages 3–5 (## A, ## B)": page = 1 + page breaks before; headings = first heading of each section.
-function pageMarker(run: OutputSection[], markdown: string): string {
-  const pageAt = (offset: number) => markdown.slice(0, offset).split(PAGE_BREAK).length
+// "pages 3–5 (## A, ## B)": page = startPage + page breaks before; headings = first heading of each section.
+function pageMarker(run: OutputSection[], markdown: string, startPage: number): string {
+  const pageAt = (offset: number) =>
+    startPage - 1 + markdown.slice(0, offset).split(PAGE_BREAK).length
   const last = run[run.length - 1]
   const from = pageAt(run[0].start)
   const to = pageAt(last.start + last.text.trimEnd().replace(PAGE_BREAK_AT_END, '').length)

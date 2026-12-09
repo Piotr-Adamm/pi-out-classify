@@ -186,10 +186,13 @@ for (const block of content) {
   }
 }
 
+const structured = result?.structuredContent as { text?: unknown } | string | undefined
 const full =
-  typeof result?.structuredContent === 'string'
-    ? result.structuredContent.length
-    : original.reduce((sum, block) => sum + (block.type === 'text' ? block.text.length : 0), 0)
+  typeof structured === 'string'
+    ? structured.length
+    : typeof structured?.text === 'string'
+      ? structured.text.length
+      : original.reduce((sum, block) => sum + (block.type === 'text' ? block.text.length : 0), 0)
 console.error(
   `\n--- ${result ? 'filtered by out-classify' : 'passed through unchanged'} in ${seconds}s: ` +
     `${chars} of ${full} characters, ${images} images`

@@ -28,7 +28,7 @@ Requirements:
    - Otherwise: the user's two latest messages.
 3. **Text** is split into sections of at most `maxSectionChars`, Markdown (`.md` files, PDFs) at headings and paragraphs, everything else at line boundaries. Each section is classified as keep, uncertain or discard; only discarded ones are removed. Warnings, errors and needed context are kept, and in doubt sections are kept. Markers give the omitted line range. `read`'s "Use offset=N to continue" line is always kept.
 4. **Images** in the output are classified by [pi-jevisual](https://www.npmjs.com/package/pi-jevisual), against the same goal.
-5. **PDFs** (`read` on a `.pdf`) are converted with [Docling](https://github.com/docling-project/docling) to Markdown plus figures, instead of pi's raw PDF text. Large ones are then classified like text, with each figure judged together with the text that refers to it. Markers name the pages and headings.
+5. **PDFs** (`read` on a `.pdf`) are converted with [Docling](https://github.com/docling-project/docling) to Markdown plus figures, instead of pi's raw PDF text. `offset` and `limit` mean 1-indexed pages, and each read extracts at most `maxPdfPages` pages (default 20), ending with a footer to continue or use `grepd`. Only the requested uncached pages are extracted. Large results are then classified like text, with each figure judged together with the text that refers to it; discarded figures with a caption leave a marker, uncaptioned ones (such as page header logos) are dropped silently. Markers name the pages and headings.
 6. **Formulas** in PDFs are cropped from the page as images, because the PDF's text layer flattens them (`s2` for `s^2`, fractions on one line). They belong to the section they appear in: the classifier judges that section with the formulas' text layer, and they are kept or removed with it. They are not classified as images and don't count toward `thresholdImages`.
    - With a `formulaModel` configured, the kept formulas are transcribed to Typst math with that vision model and stand in the text as `$ … $`. The model gets the image and the text layer: the image for structure and letter styles, the text layer to check the exact symbols.
    - Without one, or for formulas that could not be transcribed, they are returned as images after their section.
@@ -140,8 +140,8 @@ To use a Python that already has Docling instead, set `pythonPath` (see below). 
 
 `read` on a PDF runs Docling, about 1 s per page, so reading many PDFs to find the ones that mention something is slow, and `grep` only sees raw PDF syntax. out-classify adds a `grepd` tool for that: it searches the PDFs page by page without running Docling, and nothing is written to disk. The agent then reads the PDFs and pages it found.
 
-- **PDFs read before** are searched in their Docling extraction from the [cache](#cache), with clean umlauts, joined words and tables, and formulas as their cached Typst transcription (or their text layer). That also makes scans searchable once they have been read.
-- **Other PDFs** are searched in their text layer, read with pypdfium2, several PDFs at once. All 25 PDFs of an exam folder (190 pages) take 0.3 s, 31 PDFs with whole textbooks (4,700 pages) about 4 s.
+- **Pages read before** are searched in their Docling extraction from the [cache](#cache), with clean umlauts, joined words and tables, and formulas as their cached Typst transcription (or their text layer). That also makes scans searchable once they have been read.
+- **Other pages and PDFs** are searched in their text layer, read with pypdfium2, several PDFs at once. All 25 PDFs of an exam folder (190 pages) take 0.3 s, 31 PDFs with whole textbooks (4,700 pages) about 4 s.
 
 Its parameters are like `grep`'s: `pattern` (a regex, or plain text with `literal: true`), `path` (a PDF, a directory searched recursively respecting `.gitignore`, or a glob; default: the working directory), `ignoreCase` (default: smart-case), `context`, `limit` (default: 100 matching lines). With `words: true`, it finds pages that contain all words of the pattern in any order. Like `rg`'s output, each PDF is named once, followed by its hits as `page:line: text` (the line within the page):
 
@@ -169,21 +169,14 @@ There is no fuzzy matching: for the short words math texts are searched for, it 
 
 ## Cache
 
-Extracting a PDF takes seconds to minutes, so each extracted PDF is cached, together with its formula transcriptions. Reading the same PDF again skips Docling and the formula model; only the classification runs again, because the goal may differ. For an 8-page exam, a read went from 35 s to 0.5 s.
+Extracting a PDF takes about 1 s per page, so extracted pages are cached individually, together with their figures and formula transcriptions. Reading the same pages again skips Docling and the formula model; reading a range that is partly cached extracts only the missing pages. Only the classification runs again, because the goal may differ.
 
-The cache is in `cacheDir` (`~/.cache/pi-out-classify/` by default), one folder per PDF:
+The cache is one SQLite database in `cacheDir` (`~/.cache/pi-out-classify/cache.sqlite` by default), in WAL mode for parallel sessions:
 
-```
-~/.cache/pi-out-classify/
-└── <SHA-256 of the PDF>/
-    ├── document.json                        Markdown and figure metadata
-    ├── figures/                             figure and formula images
-    └── transcriptions/<provider>_<model>.json  formula transcriptions
-```
-
-- **Which PDF:** the folder is named by a hash of the PDF's content and the Docling version, so a moved or renamed PDF is still found, and an edited one is extracted again.
-- **Size:** about twice the PDF, mostly the images (an 8-page exam: 230 KB PDF, 460 KB cached).
-- **Cleanup:** folders unused for `cacheMaxAgeDays` (30) are deleted. To clear the cache, delete the folder.
+- **Tables:** `documents` (keyed by a SHA-256 hash of the PDF bytes and Docling version, plus page count and last-used timestamp), `pages` (Markdown per page), `figures` (figure and formula metadata and PNG blobs), and `transcriptions` (Typst math per formula and model).
+- **Which PDF:** the key depends on the PDF's content and the Docling version, so a moved or renamed PDF is still found, and an edited one is extracted again.
+- **Size:** about twice the extracted pages, mostly the images (an 8-page exam: 230 KB PDF, ~460 KB cached).
+- **Cleanup:** documents unused for `cacheMaxAgeDays` (30) are deleted together with their pages, figures and transcriptions. To clear the cache, delete `cache.sqlite` (and any `cache.sqlite-wal` / `cache.sqlite-shm` files).
 
 ## Configuration
 
@@ -199,6 +192,7 @@ Optional `out-classify.json` in pi's data directory (`~/.pi/agent/out-classify.j
   "formulaThinkingLevel": "minimal",
   "cacheDir": "~/.cache/pi-out-classify",
   "cacheMaxAgeDays": 30,
+  "maxPdfPages": 20,
   "docling": true
 }
 ```
@@ -211,8 +205,9 @@ Optional `out-classify.json` in pi's data directory (`~/.pi/agent/out-classify.j
 | `pythonPath` | – | Python with Docling for PDFs, instead of the managed venv. |
 | `formulaModel` | – | `"provider/model"` of a vision model in pi's model registry that transcribes PDF formulas to Typst math. It needs image input and a login or key in pi; otherwise there is a warning and formulas stay images. Without it, formulas are returned as images. |
 | `formulaThinkingLevel` | `minimal` | Reasoning effort of the formula model: `off`, `minimal`, `low`, `medium`, `high`, `xhigh` or `max`. `off` sends none. Higher levels transcribe more carefully but take longer. |
-| `cacheDir` | `~/.cache/pi-out-classify` | Folder for cached PDF extractions and formula transcriptions (see [Cache](#cache)). The default follows `$XDG_CACHE_HOME`, or `%LOCALAPPDATA%` on Windows. |
+| `cacheDir` | `~/.cache/pi-out-classify` | Folder for `cache.sqlite` holding cached PDF pages and formula transcriptions (see [Cache](#cache)). The default follows `$XDG_CACHE_HOME`, or `%LOCALAPPDATA%` on Windows. |
 | `cacheMaxAgeDays` | 30 | Cached PDFs unused for this many days are deleted; `0` keeps them forever. |
+| `maxPdfPages` | 20 | Maximum number of pages extracted per PDF `read` (hard cap); `0` means no limit. |
 | `docling` | – (ask) | `true`: install Docling when it is missing. `false`: never install it; PDFs are not extracted. Unset: ask (see [PDF setup](#pdf-setup)). Written by the answer to the question. |
 
 Paths may start with `~`; relative paths are relative to pi's data directory.

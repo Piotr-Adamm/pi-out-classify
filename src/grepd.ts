@@ -21,9 +21,7 @@ import type { SetupOptions } from './setup.ts'
 const scriptPath = fileURLToPath(new URL('./grepd.py', import.meta.url))
 const DEFAULT_LIMIT = 100
 const MAX_LINE_CHARS = 500
-// How extractor.py separates pages in the Markdown.
-const PAGE_BREAK = '<!-- page break -->'
-const FIGURE_LINK = /!\[(Image|Formula)\]\(((?:fig|formula)-\d+)\)/g
+const FIGURE_LINK = /!\[(Image|Formula)\]\(((?:fig|formula)-\d+-\d+)\)/g
 const GLOB_CHARS = /[*?[\]{}]/
 
 const parameters = Type.Object({
@@ -188,8 +186,8 @@ interface PdfText {
   error?: string
 }
 
-// The PDFs' text: the Docling extraction where the cache has one, the text layer (grepd.py) for the
-// others. Starts no Python (and waits for no setup) if all are cached.
+// The PDFs' text: the Docling extraction for every cached page, the text layer (grepd.py) for the
+// rest. Starts no Python (and waits for no setup) if every PDF has all of its pages cached.
 async function readPdfs(
   files: string[],
   config: OutClassifyConfig | undefined,
@@ -197,11 +195,20 @@ async function readPdfs(
   signal: AbortSignal | undefined
 ): Promise<PdfText[]> {
   const texts = new Map<string, PdfText>()
+  const partialCache = new Map<string, Map<number, string>>()
   // One after the other: each PDF is read whole to hash it.
   for (const file of files) {
-    const cached = config && (await cachedPdfText(file, config))
-    if (cached) {
-      texts.set(file, cached)
+    const cached = config && (await cachedPdfPages(file, config))
+    if (!cached) {
+      continue
+    }
+    if (cached.pageCount > 0 && cached.pages.size === cached.pageCount) {
+      texts.set(file, {
+        file,
+        pages: Array.from({ length: cached.pageCount }, (_, i) => cached.pages.get(i + 1) ?? ''),
+      })
+    } else if (cached.pages.size > 0) {
+      partialCache.set(file, cached.pages)
     }
   }
 
@@ -211,25 +218,30 @@ async function readPdfs(
     const output = await run(python, [scriptPath, ...uncached], { signal })
     for (const line of output.split('\n').filter(Boolean)) {
       const text = JSON.parse(line) as PdfText
+      const cachedPages = partialCache.get(text.file)
+      if (cachedPages && text.pages) {
+        for (const [pageNo, pageText] of cachedPages) {
+          if (pageNo >= 1 && pageNo <= text.pages.length) {
+            text.pages[pageNo - 1] = pageText
+          }
+        }
+      }
       texts.set(text.file, text)
     }
   }
   return files.map((file) => texts.get(file) ?? { file, error: 'not read' })
 }
 
-// A cached Docling extraction as text, or undefined if there is none. Figures are dropped (a page with
-// only figures has no text); a formula becomes its cached Typst transcription on one line, or else its
-// text layer, so formulas can be found.
-async function cachedPdfText(
+// Cached Docling pages of a PDF as searchable text, or undefined if none are cached. Figures are
+// dropped (a page with only figures has no text); a formula becomes its cached Typst transcription
+// on one line, or else its text layer, so formulas can be found.
+async function cachedPdfPages(
   file: string,
   config: OutClassifyConfig
-): Promise<PdfText | undefined> {
-  let cached: Awaited<ReturnType<typeof loadDocumentText>>
+): Promise<{ pageCount: number; pages: Map<number, string> } | undefined> {
+  let cached: ReturnType<typeof loadDocumentText>
   try {
-    cached = await loadDocumentText(
-      config.cacheDir,
-      await documentCacheKey(file, config.pythonPath)
-    )
+    cached = loadDocumentText(config.cacheDir, await documentCacheKey(file, config.pythonPath))
   } catch {
     return undefined
   }
@@ -248,16 +260,22 @@ async function cachedPdfText(
         )
       : new Map<string, string>()
   const textLayers = new Map(formulas.map((formula) => [formula.id, formula.textLayer ?? '']))
-  const markdown = cached.markdown.replace(FIGURE_LINK, (_link, kind: string, id: string) => {
-    if (kind === 'Image') {
-      return ''
-    }
-    const transcription = typst.get(id)
-    return transcription
-      ? `$ ${transcription.replace(/\s*\n\s*/g, ' ')} $`
-      : (textLayers.get(id) ?? '')
-  })
-  return { file, pages: markdown.split(PAGE_BREAK).map((page) => page.replace(/^\n+|\n+$/g, '')) }
+  const pages = new Map<number, string>()
+  for (const [pageNo, markdown] of cached.pages) {
+    const text = markdown
+      .replace(FIGURE_LINK, (_link, kind: string, id: string) => {
+        if (kind === 'Image') {
+          return ''
+        }
+        const transcription = typst.get(id)
+        return transcription
+          ? `$ ${transcription.replace(/\s*\n\s*/g, ' ')} $`
+          : (textLayers.get(id) ?? '')
+      })
+      .replace(/^\n+|\n+$/g, '')
+    pages.set(pageNo, text)
+  }
+  return { pageCount: cached.pageCount, pages }
 }
 
 // --- Output, like rg's: the file once, then "page:line: hit", "page:line- context", "--" between

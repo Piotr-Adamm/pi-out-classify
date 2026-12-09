@@ -8,7 +8,7 @@ import type { OutputBatch, OutputSection } from './batcher.ts'
 // "unclassified": the request for this section failed; the rebuild keeps it like "keep".
 export type Classification = 'keep' | 'uncertain' | 'discard' | 'unclassified'
 // ID → classification, for everything classified in one tool result: sections (section_<start>_<end>),
-// non-document images (image_<contentIndex>) and figures (fig-<n>). The prefixes keep IDs unique.
+// non-document images (image_<contentIndex>) and figures (fig-<page>-<n>). The prefixes keep IDs unique.
 // Not in the map = not classified (part below its threshold) → kept as it is.
 export type ClassifierResults = Map<string, Classification>
 
@@ -100,7 +100,7 @@ export function sectionState(
 }
 
 // The classifier's copy of a text: formula links carry their text layer as alt text,
-// ![Formula: F(s) = 1 s2 …](formula-4). The text itself (and what the agent gets) keeps the plain link.
+// ![Formula: F(s) = 1 s2 …](formula-1-4). The text itself (and what the agent gets) keeps the plain link.
 export function withFormulaTextLayers(
   text: string,
   textLayers: Map<string, string> | undefined
@@ -108,7 +108,7 @@ export function withFormulaTextLayers(
   if (!textLayers || textLayers.size === 0) {
     return text
   }
-  return text.replace(/!\[Formula\]\((formula-\d+)\)/g, (link, id: string) => {
+  return text.replace(/!\[Formula\]\((formula-\d+-\d+)\)/g, (link, id: string) => {
     const textLayer = textLayers.get(id)
     return textLayer ? `![Formula: ${textLayer}](${id})` : link
   })

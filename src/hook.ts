@@ -30,9 +30,10 @@ const BATCH_TOKEN_MARGIN = 0.8
 const GOAL_MESSAGE_COUNT = 2
 const MARKDOWN_PATH = /\.(md|markdown)$/i
 // pi's read appends this when it truncates a file, e.g. "[Showing lines 1-2000 of 5000. Use offset=2001 to
-// continue.]". It is never classified, so the agent always learns where to continue. Checked for every
-// tool, not only read: a codemode script that returns a read's text ends with the same footer.
-const READ_FOOTER = /\n\n\[[^\]\n]*Use offset=\d+ to continue\.\]\s*$/
+// continue.]", and PDF reads append "[Pages 1–20 of 279 … Use offset=21 to continue, …]". Never classified,
+// so the agent always learns where to continue. Checked for every tool, not only read: a codemode script
+// that returns a read's text ends with the same footer.
+const READ_FOOTER = /\n\n\[[^\]\n]*Use offset=\d+ to continue[^\]\n]*\]\s*$/
 
 // Everything resolved once per session_start; undefined means out-classify is off.
 interface SessionState {
@@ -101,8 +102,8 @@ function lastUserMessages(ctx: ExtensionContext, count: number): string[] {
   return messages
 }
 
-// read's structuredContent (its output for scripts) for a PDF instead of the raw PDF text: the whole
-// extracted Markdown, never filtered, with every figure and formula (DOCUMENT_OUTPUT_SCHEMA).
+// read's structuredContent (its output for scripts) for a PDF instead of the raw PDF text: the
+// extracted Markdown of the requested pages, never filtered, with every figure and formula.
 function documentStructuredOutput(
   document: ExtractedDocument,
   formulaText: Map<string, string>
@@ -110,6 +111,9 @@ function documentStructuredOutput(
   return {
     type: 'document',
     text: inlineFormulas(document.markdown, formulaText),
+    pageCount: document.pageCount,
+    startPage: document.startPage,
+    endPage: document.endPage,
     figures: document.figures.map(({ textLayer: _textLayer, ...figure }) => {
       const typst = formulaText.get(figure.id)
       return typst === undefined ? figure : { ...figure, typst }
@@ -117,17 +121,41 @@ function documentStructuredOutput(
   }
 }
 
+// Footer appended when a PDF read stopped before the last page, like pi's read footer for text.
+function pdfFooter(
+  document: ExtractedDocument,
+  config: OutClassifyConfig,
+  requestedLimit: number | undefined
+): string {
+  if (document.endPage >= document.pageCount) {
+    return ''
+  }
+  const range =
+    document.startPage === document.endPage
+      ? `Page ${document.startPage}`
+      : `Pages ${document.startPage}–${document.endPage}`
+  const hitCap =
+    config.maxPdfPages > 0 && (requestedLimit === undefined || requestedLimit > config.maxPdfPages)
+  const limitNote = hitCap ? ` (${config.maxPdfPages}-page limit)` : ''
+  return `[${range} of ${document.pageCount}${limitNote}. Use offset=${document.endPage + 1} to continue, or grepd to find the pages you need.]`
+}
+
 // The extracted document as tool output, used whenever it is not (or cannot be) classified:
 // everything kept, figures after their linking section.
 function documentOutput(
   document: ExtractedDocument,
   maxSectionChars: number,
-  formulaText: Map<string, string>
+  formulaText: Map<string, string>,
+  footer: string
 ) {
   const sections = splitTextBuffer([{ text: document.markdown, markdown: true }], maxSectionChars)
   return {
-    content: reconstruct({ sections, results: new Map(), images: [], document, formulaText }),
+    content: [
+      ...reconstruct({ sections, results: new Map(), images: [], document, formulaText }),
+      ...(footer ? [{ type: 'text' as const, text: footer }] : []),
+    ],
     structuredContent: documentStructuredOutput(document, formulaText),
+    isError: false,
   }
 }
 
@@ -276,18 +304,25 @@ export function registerOutputHook(pi: ExtensionAPI, doclingOptions: () => Setup
     ).catch(() => new Map<string, string>())
   }
 
-  // The PDF of a read, extracted. Throws if it cannot be, e.g. with `docling: false`.
+  // The PDF of a read, extracted for its requested page range. Throws if it cannot be, e.g. with
+  // `docling: false`.
   const extract = async (
     event: ToolResultEvent,
     config: OutClassifyConfig,
     ctx: ExtensionContext
-  ): Promise<ExtractedDocument> => {
-    return extractDocument(resolveReadPath(event.input.path as string, ctx.cwd), {
+  ): Promise<{ document: ExtractedDocument; footer: string }> => {
+    const offset = typeof event.input.offset === 'number' ? event.input.offset : undefined
+    const limit = typeof event.input.limit === 'number' ? event.input.limit : undefined
+    const document = await extractDocument(resolveReadPath(event.input.path as string, ctx.cwd), {
       ...doclingOptions(),
       cacheDir: config.cacheDir,
       cacheMaxAgeDays: config.cacheMaxAgeDays,
+      offset,
+      limit,
+      maxPages: config.maxPdfPages,
       signal: ctx.signal,
     })
+    return { document, footer: pdfFooter(document, config, limit) }
   }
 
   pi.on('tool_result', async (event, ctx) => {
@@ -304,19 +339,24 @@ export function registerOutputHook(pi: ExtensionAPI, doclingOptions: () => Setup
 
     // Only what the agent gets is filtered. Calls made by another tool (e.g. tools.read inside a
     // codemode script) go to that tool, which needs the whole data; its own result is filtered. A PDF
-    // is still extracted, since native read returns raw PDF syntax. Its formulas get only cached
-    // transcriptions: a script gets them as images anyway.
+    // is still extracted (within maxPdfPages), since native read returns raw PDF syntax. Its formulas
+    // get only cached transcriptions: a script gets them as images anyway.
     if (event.parentToolCallId !== undefined) {
       if (outputType !== 'document') {
         return
       }
-      let document: ExtractedDocument
+      let extracted: { document: ExtractedDocument; footer: string }
       try {
-        document = await extract(event, config, ctx)
+        extracted = await extract(event, config, ctx)
       } catch (error) {
         return extractionError(error)
       }
-      return documentOutput(document, config.maxSectionChars, await cachedFormulaText(document))
+      return documentOutput(
+        extracted.document,
+        config.maxSectionChars,
+        await cachedFormulaText(extracted.document),
+        extracted.footer
+      )
     }
 
     // Thresholds: a part below its threshold passes through unclassified; both below → nothing to do.
@@ -353,7 +393,9 @@ export function registerOutputHook(pi: ExtensionAPI, doclingOptions: () => Setup
     if (outputType === 'document') {
       // Native read returns raw PDF syntax, so never fall back to it.
       try {
-        document = await extract(event, config, ctx)
+        const extracted = await extract(event, config, ctx)
+        document = extracted.document
+        readFooter = extracted.footer
       } catch (error) {
         return extractionError(error)
       }
@@ -367,7 +409,8 @@ export function registerOutputHook(pi: ExtensionAPI, doclingOptions: () => Setup
         return documentOutput(
           document,
           config.maxSectionChars,
-          await transcribeKeptFormulas(document, getFormulasFromDocument(document), ctx)
+          await transcribeKeptFormulas(document, getFormulasFromDocument(document), ctx),
+          readFooter
         )
       }
 
@@ -432,7 +475,8 @@ export function registerOutputHook(pi: ExtensionAPI, doclingOptions: () => Setup
           ? documentOutput(
               document,
               config.maxSectionChars,
-              await transcribeKeptFormulas(document, getFormulasFromDocument(document), ctx)
+              await transcribeKeptFormulas(document, getFormulasFromDocument(document), ctx),
+              readFooter
             )
           : undefined
       }
@@ -474,7 +518,9 @@ export function registerOutputHook(pi: ExtensionAPI, doclingOptions: () => Setup
       ])
     } catch {
       // Cancelled (Esc): no further model calls, formulas stay images.
-      return document ? documentOutput(document, config.maxSectionChars, new Map()) : undefined
+      return document
+        ? documentOutput(document, config.maxSectionChars, new Map(), readFooter)
+        : undefined
     }
 
     const unclassifiedSections = [...textResults.values()].filter(
@@ -517,7 +563,9 @@ export function registerOutputHook(pi: ExtensionAPI, doclingOptions: () => Setup
         )
       : new Map<string, string>()
     if (!changed) {
-      return document ? documentOutput(document, config.maxSectionChars, formulaText) : undefined
+      return document
+        ? documentOutput(document, config.maxSectionChars, formulaText, readFooter)
+        : undefined
     }
     const readOffset =
       event.toolName === 'read' && typeof event.input.offset === 'number' ? event.input.offset : 1
@@ -539,6 +587,7 @@ export function registerOutputHook(pi: ExtensionAPI, doclingOptions: () => Setup
         }),
         ...(readFooter ? [{ type: 'text' as const, text: readFooter }] : []),
       ],
+      ...(document ? { isError: false } : {}),
     }
   })
 }
