@@ -146,7 +146,8 @@ function documentOutput(
   document: ExtractedDocument,
   maxSectionChars: number,
   formulaText: Map<string, string>,
-  footer: string
+  footer: string,
+  clearDetails: boolean
 ) {
   const sections = splitTextBuffer([{ text: document.markdown, markdown: true }], maxSectionChars)
   return {
@@ -155,13 +156,21 @@ function documentOutput(
       ...(footer ? [{ type: 'text' as const, text: footer }] : []),
     ],
     structuredContent: documentStructuredOutput(document, formulaText),
+    // pi keeps an upstream tool's details when omitted or undefined; replace them if present so raw
+    // PDF truncation details from another read implementation cannot leak through.
+    ...(clearDetails ? { details: {} } : {}),
     isError: false,
   }
 }
 
-function extractionError(error: unknown) {
+function extractionError(error: unknown, clearDetails: boolean) {
   const text = `Could not extract this PDF: ${(error as Error).message}`
-  return { content: [{ type: 'text' as const, text }], structuredContent: text, isError: true }
+  return {
+    content: [{ type: 'text' as const, text }],
+    structuredContent: text,
+    ...(clearDetails ? { details: {} } : {}),
+    isError: true,
+  }
 }
 
 // All formulas of the document, in document order.
@@ -218,7 +227,10 @@ function resolveFormulaModel(
 }
 
 // doclingOptions: the Docling setup for PDFs; throws if extraction is off (see docling.ts).
-export function registerOutputHook(pi: ExtensionAPI, doclingOptions: () => SetupOptions): void {
+export function registerOutputHook(
+  pi: ExtensionAPI,
+  doclingOptions: () => SetupOptions
+): () => boolean {
   // Resolved once per session; /reload fires session_start again, so config and key changes apply then.
   let session: SessionState | undefined
 
@@ -336,6 +348,7 @@ export function registerOutputHook(pi: ExtensionAPI, doclingOptions: () => Setup
     if (outputType === 'empty') {
       return
     }
+    const clearDetails = event.details !== undefined
 
     // Only what the agent gets is filtered. Calls made by another tool (e.g. tools.read inside a
     // codemode script) go to that tool, which needs the whole data; its own result is filtered. A PDF
@@ -349,13 +362,14 @@ export function registerOutputHook(pi: ExtensionAPI, doclingOptions: () => Setup
       try {
         extracted = await extract(event, config, ctx)
       } catch (error) {
-        return extractionError(error)
+        return extractionError(error, clearDetails)
       }
       return documentOutput(
         extracted.document,
         config.maxSectionChars,
         await cachedFormulaText(extracted.document),
-        extracted.footer
+        extracted.footer,
+        clearDetails
       )
     }
 
@@ -397,7 +411,7 @@ export function registerOutputHook(pi: ExtensionAPI, doclingOptions: () => Setup
         document = extracted.document
         readFooter = extracted.footer
       } catch (error) {
-        return extractionError(error)
+        return extractionError(error, clearDetails)
       }
 
       // Formulas are not classified as images (they follow their section), so only figures count.
@@ -410,7 +424,8 @@ export function registerOutputHook(pi: ExtensionAPI, doclingOptions: () => Setup
           document,
           config.maxSectionChars,
           await transcribeKeptFormulas(document, getFormulasFromDocument(document), ctx),
-          readFooter
+          readFooter,
+          clearDetails
         )
       }
 
@@ -476,7 +491,8 @@ export function registerOutputHook(pi: ExtensionAPI, doclingOptions: () => Setup
               document,
               config.maxSectionChars,
               await transcribeKeptFormulas(document, getFormulasFromDocument(document), ctx),
-              readFooter
+              readFooter,
+              clearDetails
             )
           : undefined
       }
@@ -519,7 +535,7 @@ export function registerOutputHook(pi: ExtensionAPI, doclingOptions: () => Setup
     } catch {
       // Cancelled (Esc): no further model calls, formulas stay images.
       return document
-        ? documentOutput(document, config.maxSectionChars, new Map(), readFooter)
+        ? documentOutput(document, config.maxSectionChars, new Map(), readFooter, clearDetails)
         : undefined
     }
 
@@ -564,7 +580,7 @@ export function registerOutputHook(pi: ExtensionAPI, doclingOptions: () => Setup
       : new Map<string, string>()
     if (!changed) {
       return document
-        ? documentOutput(document, config.maxSectionChars, formulaText, readFooter)
+        ? documentOutput(document, config.maxSectionChars, formulaText, readFooter, clearDetails)
         : undefined
     }
     const readOffset =
@@ -587,7 +603,10 @@ export function registerOutputHook(pi: ExtensionAPI, doclingOptions: () => Setup
         }),
         ...(readFooter ? [{ type: 'text' as const, text: readFooter }] : []),
       ],
+      ...(document && clearDetails ? { details: {} } : {}),
       ...(document ? { isError: false } : {}),
     }
   })
+
+  return () => session !== undefined
 }

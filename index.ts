@@ -6,10 +6,10 @@ import { registerOutputHook } from './src/hook.ts'
 import { registerReadOverride } from './src/read.ts'
 
 export default function outClassify(pi: ExtensionAPI): void {
-  registerReadOverride(pi)
   registerCodemodeGoal(pi)
   // Shared by PDF reads and grepd: whether Docling may be installed, and its installation.
   const doclingOptions = registerDoclingSetup(pi)
-  registerOutputHook(pi, doclingOptions)
+  const isHookActive = registerOutputHook(pi, doclingOptions)
+  registerReadOverride(pi, isHookActive)
   registerGrepd(pi, doclingOptions)
 }

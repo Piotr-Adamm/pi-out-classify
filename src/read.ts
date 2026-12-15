@@ -38,7 +38,7 @@ export const DOCUMENT_OUTPUT_SCHEMA = Type.Object(
 
 export type DocumentOutput = Static<typeof DOCUMENT_OUTPUT_SCHEMA>
 
-export function registerReadOverride(pi: ExtensionAPI): void {
+export function registerReadOverride(pi: ExtensionAPI, isHookActive: () => boolean): void {
   const nativeRead = createReadToolDefinition(process.cwd())
 
   pi.registerTool({
@@ -67,11 +67,17 @@ export function registerReadOverride(pi: ExtensionAPI): void {
     }),
     async execute(toolCallId, input, signal, onUpdate, ctx) {
       const { goal: _goal, ...readInput } = input
-      // For PDFs, offset/limit mean pages (handled in hook.ts), not raw file lines; forwarding them
-      // to nativeRead would fail when a PDF has fewer raw newlines than the requested page number.
-      if (typeof readInput.path === 'string' && supportsDocumentExtraction(readInput.path)) {
-        const { offset: _offset, limit: _limit, ...documentInput } = readInput
-        return nativeRead.execute(toolCallId, documentInput, signal, onUpdate, ctx)
+      // When the output hook is active, it extracts PDFs via Docling; skipping nativeRead avoids
+      // reading raw PDF bytes from disk and leaking nativeRead's truncation details onto the result.
+      if (
+        isHookActive() &&
+        typeof readInput.path === 'string' &&
+        supportsDocumentExtraction(readInput.path)
+      ) {
+        if (signal?.aborted) {
+          throw new Error('Operation aborted')
+        }
+        return { content: [], details: undefined }
       }
       return nativeRead.execute(toolCallId, readInput, signal, onUpdate, ctx)
     },
