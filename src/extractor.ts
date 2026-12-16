@@ -7,11 +7,12 @@ import { extname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import type { ImageContent } from '@earendil-works/pi-ai'
 import { cacheKey, cleanUpCache, loadPages, storePages } from './cache.ts'
-import type { CacheItem } from './cache.ts'
+import type { CachedPages, CacheItem } from './cache.ts'
 import { expandHome } from './config.ts'
 import { run } from './runHelper.ts'
-import { getDoclingVersion, getSetup } from './setup.ts'
-import type { SetupOptions } from './setup.ts'
+import { extractionSlotsDir, getDoclingVersion, getSetup } from './setup.ts'
+import type { Setup, SetupOptions } from './setup.ts'
+import { withExtractionSlot } from './slots.ts'
 
 const scriptPath = fileURLToPath(new URL('./extractor.py', import.meta.url))
 const PAGE_BREAK = '\n\n<!-- page break -->\n\n'
@@ -56,7 +57,11 @@ export interface ExtractorOptions extends SetupOptions {
   limit?: number
   // Hard cap on pages per read (config.maxPdfPages); 0 or undefined means no limit.
   maxPages?: number
-  // Esc: stops Docling (and the waiting for its setup); the extraction then throws "Cancelled.".
+  // Docling runs at once across all pi processes (config.maxConcurrentExtractions); 0 or undefined
+  // means no limit.
+  maxConcurrentExtractions?: number
+  // Esc: stops Docling (and the waiting for its setup or a slot); the extraction then throws
+  // "Cancelled.".
   signal?: AbortSignal
 }
 
@@ -184,8 +189,67 @@ function checkPageRange(startPage: number, pageCount: number): void {
   }
 }
 
+// Where the document's cache entry is: the cache directory and the key, if both are known.
+interface CacheEntry {
+  cacheDir: string
+  key: string
+}
+
+// What the cache has of the requested range: all of it (document), some pages (cached, with the
+// missing pages in pagesSpec), or nothing.
+type CacheLookup =
+  | { document: ExtractedDocument }
+  | { cached: CachedPages; endPage: number; pagesSpec: string }
+  | { cached?: undefined; pagesSpec: string | undefined }
+
+function lookUpCache(
+  entry: CacheEntry | undefined,
+  startPage: number,
+  requestedEnd: number | undefined
+): CacheLookup {
+  const cached = entry && loadPages(entry.cacheDir, entry.key, startPage, requestedEnd)
+  if (!cached) {
+    return { pagesSpec: pagesSpecForRange(startPage, requestedEnd) }
+  }
+  if (cached.pageCount === 0) {
+    return {
+      document: {
+        markdown: '',
+        figures: [],
+        pageCount: 0,
+        startPage: 1,
+        endPage: 0,
+        cacheItem: cached.item,
+      },
+    }
+  }
+  checkPageRange(startPage, cached.pageCount)
+  const endPage =
+    requestedEnd !== undefined ? Math.min(requestedEnd, cached.pageCount) : cached.pageCount
+  const missing: number[] = []
+  for (let page = startPage; page <= endPage; page++) {
+    if (!cached.pages.has(page)) {
+      missing.push(page)
+    }
+  }
+  if (missing.length === 0) {
+    return {
+      document: assembleDocument(
+        cached.pageCount,
+        startPage,
+        endPage,
+        cached.pages,
+        cached.figures,
+        cached.item
+      ),
+    }
+  }
+  return { cached, endPage, pagesSpec: formatPageRanges(missing) }
+}
+
 // Extracts the requested page range from the cache where present, running Docling only for missing
-// pages and storing them in one transaction.
+// pages and storing them in one transaction. Docling runs in one of maxConcurrentExtractions slots
+// shared by all pi processes (see slots.ts).
 export async function extractDocument(
   path: string,
   options: ExtractorOptions = {}
@@ -196,108 +260,81 @@ export async function extractDocument(
     options.maxPages
   )
   const { cacheDir } = options
-  if (cacheDir === undefined) {
-    const extracted = await extractWithDocling(
-      path,
-      options,
-      pagesSpecForRange(startPage, requestedEnd)
-    )
-    if (extracted.pageCount === 0) {
-      return { markdown: '', figures: [], pageCount: 0, startPage: 1, endPage: 0 }
-    }
-    checkPageRange(startPage, extracted.pageCount)
-    const endPage =
-      requestedEnd !== undefined ? Math.min(requestedEnd, extracted.pageCount) : extracted.pageCount
-    return assembleDocument(
-      extracted.pageCount,
-      startPage,
-      endPage,
-      extracted.pages,
-      extracted.figures
-    )
-  }
 
   // Unreadable file or failing pythonPath: extraction reports the error.
-  let key: string | undefined
-  try {
-    key = await documentCacheKey(path, options.pythonPath)
-  } catch {}
+  let entry: CacheEntry | undefined
+  if (cacheDir !== undefined) {
+    try {
+      entry = { cacheDir, key: await documentCacheKey(path, options.pythonPath) }
+    } catch {}
+  }
 
   try {
-    const cached = key === undefined ? undefined : loadPages(cacheDir, key, startPage, requestedEnd)
-    if (cached) {
-      if (cached.pageCount === 0) {
-        return {
-          markdown: '',
-          figures: [],
-          pageCount: 0,
-          startPage: 1,
-          endPage: 0,
-          cacheItem: cached.item,
-        }
-      }
-      checkPageRange(startPage, cached.pageCount)
-      const endPage =
-        requestedEnd !== undefined ? Math.min(requestedEnd, cached.pageCount) : cached.pageCount
-      const missing: number[] = []
-      for (let page = startPage; page <= endPage; page++) {
-        if (!cached.pages.has(page)) {
-          missing.push(page)
-        }
-      }
-      if (missing.length === 0) {
-        return assembleDocument(
-          cached.pageCount,
-          startPage,
-          endPage,
-          cached.pages,
-          cached.figures,
-          cached.item
-        )
-      }
-
-      const extracted = await extractWithDocling(path, options, formatPageRanges(missing))
-      const cacheItem =
-        storePages(cacheDir, key!, extracted.pageCount, extracted.pages, extracted.figures) ??
-        cached.item
-      const mergedPages = new Map([...cached.pages, ...extracted.pages])
-      const mergedFigures = [...cached.figures, ...extracted.figures]
-      return assembleDocument(
-        extracted.pageCount,
-        startPage,
-        endPage,
-        mergedPages,
-        mergedFigures,
-        cacheItem
-      )
+    const lookup = lookUpCache(entry, startPage, requestedEnd)
+    if ('document' in lookup) {
+      return lookup.document
     }
-
-    const extracted = await extractWithDocling(
-      path,
-      options,
-      pagesSpecForRange(startPage, requestedEnd)
+    const setup = await getSetup(options, options.signal)
+    return await withExtractionSlot(
+      extractionSlotsDir(),
+      options.maxConcurrentExtractions ?? 0,
+      options.signal,
+      async () => {
+        // Another pi process may have extracted these pages while this one waited for a slot.
+        const current = lookUpCache(entry, startPage, requestedEnd)
+        if ('document' in current) {
+          return current.document
+        }
+        const extracted = await extractWithDocling(path, setup, current.pagesSpec, options.signal)
+        return storeExtraction(entry, current, extracted, startPage, requestedEnd)
+      }
     )
-    if (extracted.pageCount === 0) {
-      return { markdown: '', figures: [], pageCount: 0, startPage: 1, endPage: 0 }
+  } finally {
+    if (cacheDir !== undefined) {
+      cleanUpCache(cacheDir, options.cacheMaxAgeDays ?? 0)
     }
-    checkPageRange(startPage, extracted.pageCount)
-    const endPage =
-      requestedEnd !== undefined ? Math.min(requestedEnd, extracted.pageCount) : extracted.pageCount
-    const cacheItem =
-      key === undefined
-        ? undefined
-        : storePages(cacheDir, key, extracted.pageCount, extracted.pages, extracted.figures)
+  }
+}
+
+// Stores Docling's pages in the cache (if there is one) and returns the requested range, merged with
+// the pages the cache already had.
+function storeExtraction(
+  entry: CacheEntry | undefined,
+  lookup: Exclude<CacheLookup, { document: ExtractedDocument }>,
+  extracted: DoclingExtraction,
+  startPage: number,
+  requestedEnd: number | undefined
+): ExtractedDocument {
+  const store = () =>
+    entry &&
+    storePages(entry.cacheDir, entry.key, extracted.pageCount, extracted.pages, extracted.figures)
+
+  if (lookup.cached) {
+    const { cached, endPage } = lookup
     return assembleDocument(
       extracted.pageCount,
       startPage,
       endPage,
-      extracted.pages,
-      extracted.figures,
-      cacheItem
+      new Map([...cached.pages, ...extracted.pages]),
+      [...cached.figures, ...extracted.figures],
+      store() ?? cached.item
     )
-  } finally {
-    cleanUpCache(cacheDir, options.cacheMaxAgeDays ?? 0)
   }
+
+  if (extracted.pageCount === 0) {
+    return { markdown: '', figures: [], pageCount: 0, startPage: 1, endPage: 0 }
+  }
+  checkPageRange(startPage, extracted.pageCount)
+  const endPage =
+    requestedEnd !== undefined ? Math.min(requestedEnd, extracted.pageCount) : extracted.pageCount
+  return assembleDocument(
+    extracted.pageCount,
+    startPage,
+    endPage,
+    extracted.pages,
+    extracted.figures,
+    store()
+  )
 }
 
 interface DoclingExtraction {
@@ -308,18 +345,17 @@ interface DoclingExtraction {
 
 async function extractWithDocling(
   path: string,
-  options: ExtractorOptions,
-  pagesSpec: string | undefined
+  { python, modelsDir }: Setup,
+  pagesSpec: string | undefined,
+  signal: AbortSignal | undefined
 ): Promise<DoclingExtraction> {
-  const { python, modelsDir } = await getSetup(options, options.signal)
-
   const imageDir = await mkdtemp(join(tmpdir(), 'out-classify-'))
   try {
     const args = [scriptPath, resolve(path), imageDir, modelsDir]
     if (pagesSpec !== undefined) {
       args.push('--pages', pagesSpec)
     }
-    const output = await run(python, args, { signal: options.signal })
+    const output = await run(python, args, { signal })
     const { pageCount, pages, figures } = JSON.parse(output) as {
       pageCount: number
       pages: Record<string, string>

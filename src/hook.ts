@@ -332,6 +332,7 @@ export function registerOutputHook(
       offset,
       limit,
       maxPages: config.maxPdfPages,
+      maxConcurrentExtractions: config.maxConcurrentExtractions,
       signal: ctx.signal,
     })
     return { document, footer: pdfFooter(document, config, limit) }

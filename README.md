@@ -193,6 +193,7 @@ Optional `out-classify.json` in pi's data directory (`~/.pi/agent/out-classify.j
   "cacheDir": "~/.cache/pi-out-classify",
   "cacheMaxAgeDays": 30,
   "maxPdfPages": 20,
+  "maxConcurrentExtractions": 1,
   "docling": true
 }
 ```
@@ -208,6 +209,7 @@ Optional `out-classify.json` in pi's data directory (`~/.pi/agent/out-classify.j
 | `cacheDir` | `~/.cache/pi-out-classify` | Folder for `cache.sqlite` holding cached PDF pages and formula transcriptions (see [Cache](#cache)). The default follows `$XDG_CACHE_HOME`, or `%LOCALAPPDATA%` on Windows. |
 | `cacheMaxAgeDays` | 30 | Cached PDFs unused for this many days are deleted; `0` keeps them forever. |
 | `maxPdfPages` | 20 | Maximum number of pages extracted per PDF `read` (hard cap); `0` means no limit. |
+| `maxConcurrentExtractions` | 1 | Maximum number of Docling extractions running at once across all pi sessions and subagents; further PDF reads wait for a free slot (Esc stops the waiting). Each extraction loads Docling's models and renders pages, so several at once can exhaust the RAM of smaller machines. A read that waited for pages another session just extracted gets them from the cache. `0` means no limit. |
 | `docling` | – (ask) | `true`: install Docling when it is missing. `false`: never install it; PDFs are not extracted. Unset: ask (see [PDF setup](#pdf-setup)). Written by the answer to the question. |
 
 Paths may start with `~`; relative paths are relative to pi's data directory.

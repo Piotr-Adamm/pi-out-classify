@@ -74,6 +74,11 @@ function modelsDir(): string {
   return join(dataDir(), 'models')
 }
 
+// The slot files limiting concurrent extractions across pi processes (see slots.ts).
+export function extractionSlotsDir(): string {
+  return join(dataDir(), 'extraction-slots')
+}
+
 function venvPython(): string {
   return process.platform === 'win32'
     ? join(venvDir(), 'Scripts', 'python.exe')
