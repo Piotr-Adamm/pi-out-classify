@@ -36,7 +36,8 @@
     "lint:fix": "npx -y oxlint --fix",
     "typecheck": "npx -y -p typescript tsc --noEmit -p .",
     "preview.test": "node scripts/preview.test.ts",
-    "extraction-slots.test": "node --test scripts/extraction-slots.test.ts"
+    "extraction-slots.test": "node --test scripts/extraction-slots.test.ts",
+    "skills.test": "node --test scripts/skills.test.ts"
   },
   "pi": {
     "extensions": [

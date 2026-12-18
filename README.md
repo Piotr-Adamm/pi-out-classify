@@ -21,7 +21,7 @@ Requirements:
 
 ## How it works
 
-1. **Which outputs:** every result the agent itself receives, including error results. Calls made inside a codemode script are not filtered, because the script needs the raw data; the script's own result is. Outputs below the thresholds pass through unchanged.
+1. **Which outputs:** every result the agent itself receives, including error results. Calls made inside a codemode script are not filtered, because the script needs the raw data; the script's own result is. Reads of loaded skill files (`SKILL.md` and standalone skill Markdown files) and outputs below the thresholds pass through unchanged.
 2. **The goal** the output is judged against:
    - `read` gets an optional `goal` parameter ("what should this read establish?").
    - Codemode scripts state theirs in a first line `// goal: …`. While the `codemode` tool is active, out-classify adds a rule asking for it to the system prompt.

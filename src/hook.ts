@@ -20,6 +20,7 @@ import { cachedTranscriptions, transcribeFormulas } from './formulas.ts'
 import type { DocumentOutput } from './read.ts'
 import { inlineFormulas, keptFormulas, reconstruct } from './reconstructor.ts'
 import type { SetupOptions } from './setup.ts'
+import { isSkillRead } from './skills.ts'
 
 export type OutputType = 'text' | 'images' | 'document' | 'mixed' | 'empty'
 
@@ -384,6 +385,12 @@ export function registerOutputHook(
       )
       const imageCount = event.content.filter((block) => block.type === 'image').length
       if (textChars < config.thresholdChars && imageCount < config.thresholdImages) {
+        return
+      }
+
+      // Loaded skill entry files (SKILL.md and standalone skill Markdown files) are never filtered,
+      // so instructions a skill requires are never dropped by Jev.
+      if (event.toolName === 'read' && isSkillRead(event.input.path, ctx.cwd, pi.getCommands())) {
         return
       }
     }
